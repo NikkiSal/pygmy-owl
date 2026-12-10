@@ -1,0 +1,9 @@
+[project]
+name = "pygmy-owl"
+version = "0.1.0"
+description = "an AI agent that organizes your bookmarks so you can interact with them and roasts you"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "langgraph>=1.0,<2.0",
+]
