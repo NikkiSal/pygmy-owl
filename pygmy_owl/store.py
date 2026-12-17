@@ -1,8 +1,12 @@
-"""The owl's tree hole: saves bookmarks in a SQLite database."""
+"""The owl's tree hole: saves bookmarks (and their tags) in a SQLite database."""
 
+import json
 import sqlite3
+from datetime import date
 
+from pygmy_owl.deadlines import Deadline
 from pygmy_owl.models import Bookmark
+from pygmy_owl.tagger import BookmarkTags
 
 CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS bookmarks (
@@ -15,10 +19,32 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 )
 """
 
+CREATE_TAGS_TABLE = """
+CREATE TABLE IF NOT EXISTS bookmark_tags (
+    bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks(id),
+    category    TEXT NOT NULL,
+    tags        TEXT NOT NULL,
+    city        TEXT,
+    summary     TEXT NOT NULL,
+    has_deadline INTEGER NOT NULL
+)
+"""
+
+
+CREATE_DEADLINES_TABLE = """
+CREATE TABLE IF NOT EXISTS deadlines (
+    bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks(id),
+    due_date    TEXT,
+    what        TEXT NOT NULL
+)
+"""
+
 
 def open_store(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.execute(CREATE_TABLE)
+    conn.execute(CREATE_TAGS_TABLE)
+    conn.execute(CREATE_DEADLINES_TABLE)
     return conn
 
 
@@ -44,3 +70,83 @@ def save_bookmarks(conn: sqlite3.Connection, bookmarks: list[Bookmark]) -> int:
 
 def count_bookmarks(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[0]
+
+
+def rows_to_bookmarks(rows: list[tuple]) -> list[Bookmark]:
+    return [
+        Bookmark(id=r[0], author=r[1], text=r[2], url=r[3], created_at=r[4], source=r[5])
+        for r in rows
+    ]
+
+
+def untagged_bookmarks(conn: sqlite3.Connection) -> list[Bookmark]:
+    rows = conn.execute(
+        """
+        SELECT b.id, b.author, b.text, b.url, b.created_at, b.source
+        FROM bookmarks AS b
+        LEFT JOIN bookmark_tags AS t ON t.bookmark_id = b.id
+        WHERE t.bookmark_id IS NULL
+        """
+    ).fetchall()
+    return rows_to_bookmarks(rows)
+
+
+def save_tags(conn: sqlite3.Connection, bookmark_id: str, tags: BookmarkTags) -> None:
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO bookmark_tags VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                bookmark_id,
+                tags.category,
+                json.dumps(tags.tags),
+                tags.city,
+                tags.summary,
+                tags.has_deadline,
+            ),
+        )
+
+
+def category_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    rows = conn.execute(
+        "SELECT category, COUNT(*) FROM bookmark_tags GROUP BY category ORDER BY COUNT(*) DESC"
+    ).fetchall()
+    return dict(rows)
+
+
+def existing_categories(conn: sqlite3.Connection) -> list[str]:
+    return list(category_counts(conn))
+
+
+def bookmarks_needing_deadline(conn: sqlite3.Connection) -> list[Bookmark]:
+    rows = conn.execute(
+        """
+        SELECT b.id, b.author, b.text, b.url, b.created_at, b.source
+        FROM bookmarks AS b
+        JOIN bookmark_tags AS t ON t.bookmark_id = b.id
+        LEFT JOIN deadlines AS d ON d.bookmark_id = b.id
+        WHERE t.has_deadline = 1 AND d.bookmark_id IS NULL
+        """
+    ).fetchall()
+    return rows_to_bookmarks(rows)
+
+
+def save_deadline(conn: sqlite3.Connection, bookmark_id: str, deadline: Deadline) -> None:
+    due = deadline.due_date.isoformat() if deadline.due_date else None
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO deadlines VALUES (?, ?, ?)",
+            (bookmark_id, due, deadline.what),
+        )
+
+
+def upcoming_deadlines(conn: sqlite3.Connection, today: date) -> list[tuple[str, str, str]]:
+    return conn.execute(
+        """
+        SELECT d.due_date, d.what, b.url
+        FROM deadlines AS d
+        JOIN bookmarks AS b ON b.id = d.bookmark_id
+        WHERE d.due_date >= ?
+        ORDER BY d.due_date
+        """,
+        (today.isoformat(),),
+    ).fetchall()
