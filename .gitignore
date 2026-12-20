@@ -21,3 +21,6 @@ data/my_*.json
 
 # The owl's database (rebuilt from your imports)
 data/*.db
+
+# Keep models local
+data/models

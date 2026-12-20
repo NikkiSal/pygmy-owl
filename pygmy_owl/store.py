@@ -4,6 +4,8 @@ import json
 import sqlite3
 from datetime import date
 
+import numpy as np
+
 from pygmy_owl.deadlines import Deadline
 from pygmy_owl.models import Bookmark
 from pygmy_owl.tagger import BookmarkTags
@@ -40,11 +42,21 @@ CREATE TABLE IF NOT EXISTS deadlines (
 """
 
 
+CREATE_EMBEDDINGS_TABLE = """
+CREATE TABLE IF NOT EXISTS embeddings (
+    bookmark_id TEXT PRIMARY KEY REFERENCES bookmarks(id),
+    model       TEXT NOT NULL,
+    vector      BLOB NOT NULL
+)
+"""
+
+
 def open_store(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.execute(CREATE_TABLE)
     conn.execute(CREATE_TAGS_TABLE)
     conn.execute(CREATE_DEADLINES_TABLE)
+    conn.execute(CREATE_EMBEDDINGS_TABLE)
     return conn
 
 
@@ -150,3 +162,40 @@ def upcoming_deadlines(conn: sqlite3.Connection, today: date) -> list[tuple[str,
         """,
         (today.isoformat(),),
     ).fetchall()
+
+
+def search_text(author: str, text: str, category: str, tags_json: str, city: str | None, summary: str) -> str:
+    lines = [f"{category}: {summary}", "Tags: " + ", ".join(json.loads(tags_json))]
+    if city:
+        lines.append(f"City: {city}")
+    lines.append(f"Post by @{author}: {text}")
+    return "\n".join(lines)
+
+
+def bookmarks_needing_embedding(conn: sqlite3.Connection, model: str) -> list[tuple[str, str]]:
+    rows = conn.execute(
+        """
+        SELECT b.id, b.author, b.text, t.category, t.tags, t.city, t.summary
+        FROM bookmarks AS b
+        JOIN bookmark_tags AS t ON t.bookmark_id = b.id
+        LEFT JOIN embeddings AS e ON e.bookmark_id = b.id
+        WHERE e.bookmark_id IS NULL OR e.model != ?
+        """,
+        (model,),
+    ).fetchall()
+    return [(row[0], search_text(*row[1:])) for row in rows]
+
+
+def save_embedding(conn: sqlite3.Connection, bookmark_id: str, model: str, vector: np.ndarray) -> None:
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO embeddings VALUES (?, ?, ?)",
+            (bookmark_id, model, vector.astype(np.float32).tobytes()),
+        )
+
+
+def load_embeddings(conn: sqlite3.Connection, model: str) -> list[tuple[str, np.ndarray]]:
+    rows = conn.execute(
+        "SELECT bookmark_id, vector FROM embeddings WHERE model = ?", (model,)
+    ).fetchall()
+    return [(bookmark_id, np.frombuffer(blob, dtype=np.float32)) for bookmark_id, blob in rows]
