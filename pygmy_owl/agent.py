@@ -22,6 +22,8 @@ class ChatState(TypedDict):
     db_path: str
     messages: Annotated[list, operator.add]
     stop_reason: str
+    input_tokens: Annotated[int, operator.add]
+    output_tokens: Annotated[int, operator.add]
 
 
 def call_claude(state: ChatState) -> dict:
@@ -37,6 +39,8 @@ def call_claude(state: ChatState) -> dict:
     return {
         "messages": [{"role": "assistant", "content": response.content}],
         "stop_reason": response.stop_reason,
+        "input_tokens": response.usage.input_tokens,
+        "output_tokens": response.usage.output_tokens,
     }
 
 
