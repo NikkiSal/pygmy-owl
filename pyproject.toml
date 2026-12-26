@@ -1,4 +1,7 @@
 [project]
+
+# Run with: uv run --with langchain --with langchain-anthropic try_prebuilt.py
+
 name = "pygmy-owl"
 version = "0.1.0"
 description = "an AI agent that organizes your bookmarks so you can interact with them and roasts you"
