@@ -199,3 +199,15 @@ def load_embeddings(conn: sqlite3.Connection, model: str) -> list[tuple[str, np.
         "SELECT bookmark_id, vector FROM embeddings WHERE model = ?", (model,)
     ).fetchall()
     return [(bookmark_id, np.frombuffer(blob, dtype=np.float32)) for bookmark_id, blob in rows]
+
+
+def bookmark_card(conn: sqlite3.Connection, bookmark_id: str) -> tuple[str, str, str]:
+    return conn.execute(
+        """
+        SELECT t.category, t.summary, b.url
+        FROM bookmarks AS b
+        JOIN bookmark_tags AS t ON t.bookmark_id = b.id
+        WHERE b.id = ?
+        """,
+        (bookmark_id,),
+    ).fetchone()
