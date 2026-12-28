@@ -21,8 +21,8 @@ if __name__ == "__main__":
     for message in result["messages"]:
         if message["role"] == "assistant":
             for block in message["content"]:
-                if block.type == "tool_use":
-                    print(f"  (owl used {block.name} with {block.input})")
+                if block["type"] == "tool_use":
+                    print(f"  (owl used {block['name']} with {block['input']})")
 
     print()
     print(final_text(result))

@@ -211,3 +211,37 @@ def bookmark_card(conn: sqlite3.Connection, bookmark_id: str) -> tuple[str, str,
         """,
         (bookmark_id,),
     ).fetchone()
+
+
+def piles_with_summaries(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str]]]:
+    piles: dict[str, list[tuple[str, str]]] = {}
+    rows = conn.execute(
+        "SELECT category, bookmark_id, summary FROM bookmark_tags ORDER BY category, bookmark_id"
+    ).fetchall()
+    for category, bookmark_id, summary in rows:
+        piles.setdefault(category, []).append((bookmark_id, summary))
+    return piles
+
+
+def merge_piles(conn: sqlite3.Connection, merge_away: str, into: str) -> int:
+    with conn:
+        conn.execute(
+            """
+            DELETE FROM embeddings WHERE bookmark_id IN
+                (SELECT bookmark_id FROM bookmark_tags WHERE category = ?)
+            """,
+            (merge_away,),
+        )
+        changed = conn.execute(
+            "UPDATE bookmark_tags SET category = ? WHERE category = ?", (into, merge_away)
+        ).rowcount
+    return changed
+
+
+def move_bookmark(conn: sqlite3.Connection, bookmark_id: str, to_pile: str) -> int:
+    with conn:
+        conn.execute("DELETE FROM embeddings WHERE bookmark_id = ?", (bookmark_id,))
+        changed = conn.execute(
+            "UPDATE bookmark_tags SET category = ? WHERE bookmark_id = ?", (to_pile, bookmark_id)
+        ).rowcount
+    return changed

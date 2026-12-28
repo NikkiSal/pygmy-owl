@@ -11,6 +11,7 @@ dependencies = [
     "anthropic>=2.21.0",
     "fastembed>=0.10.0",
     "langgraph>=1.0,<2.0",
+    "langgraph-checkpoint-sqlite>=3.2.0",
     "numpy>=2.4.6",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
