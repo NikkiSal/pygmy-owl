@@ -1,25 +1,32 @@
-from anthropic import Anthropic
-from dotenv import load_dotenv
+import sys
 
-from pygmy_owl.store import open_store, piles_with_summaries
-from pygmy_owl.tidy import suggest_tidy
+from dotenv import load_dotenv
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from pygmy_owl.tidy import build_tidy_graph
 
 DB_PATH = "data/owl.db"
 
 if __name__ == "__main__":
     load_dotenv()
-    conn = open_store(DB_PATH)
-    piles = piles_with_summaries(conn)
-    conn.close()
+    approve_all = "--yes" in sys.argv
 
-    plan = suggest_tidy(Anthropic(), piles)
-    if plan is None:
-        print("The owl declined to tidy. Hoo.")
-    elif not plan.merges and not plan.moves:
-        print("Your piles look tidy already. The owl is almost impressed.")
-    else:
-        for merge in plan.merges:
-            print(f"MERGE  '{merge.merge_away}' into '{merge.into}': {merge.reason}")
-        for move in plan.moves:
-            print(f"MOVE   bookmark {move.bookmark_id} to '{move.to_pile}': {move.reason}")
-        print("\n(Nothing was changed. That's the next piece.)")
+    graph = build_tidy_graph(InMemorySaver())
+    config = {"configurable": {"thread_id": "tidy"}}
+
+    print("Hoo. The owl is inspecting your piles...")
+    result = graph.invoke({"db_path": DB_PATH}, config)
+
+    while "__interrupt__" in result:
+        question = result["__interrupt__"][0].value
+        if approve_all:
+            print(f"\n{question}\n  -> yes (--yes)")
+            answer = "y"
+        else:
+            answer = input(f"\n{question}\n  y = yes, n = no, or type a different pile name: ")
+        result = graph.invoke(Command(resume=answer), config)
+
+    print()
+    for line in result.get("log", []):
+        print(line)

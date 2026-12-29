@@ -1,8 +1,22 @@
-"""Suggests a tidier set of piles: merge piles that mean the same thing, move misfiled bookmarks."""
+"""Tidies piles: Claude suggests merges and moves, you approve each one, then we apply them."""
+
+import operator
+from typing import Annotated, TypedDict
 
 from anthropic import Anthropic
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
+from pygmy_owl.embedder import MODEL_NAME, embed_bookmarks
+from pygmy_owl.store import (
+    bookmarks_needing_embedding,
+    merge_piles,
+    move_bookmark,
+    open_store,
+    piles_with_summaries,
+    save_embedding,
+)
 from pygmy_owl.tagger import MODEL
 
 INSTRUCTIONS = """You review how someone's saved bookmarks are sorted into piles and suggest \
@@ -59,3 +73,86 @@ def suggest_tidy(client: Anthropic, piles: dict[str, list[tuple[str, str]]]) -> 
     if response.stop_reason == "refusal":
         return None
     return response.parsed_output
+
+
+class TidyState(TypedDict):
+    db_path: str
+    pending: list[dict]
+    log: Annotated[list[str], operator.add]
+
+
+def suggest(state: TidyState) -> dict:
+    conn = open_store(state["db_path"])
+    piles = piles_with_summaries(conn)
+    conn.close()
+
+    plan = suggest_tidy(Anthropic(), piles)
+    if plan is None:
+        return {"pending": [], "log": ["The owl declined to tidy. Hoo."]}
+
+    pending = [{"kind": "merge", **merge.model_dump()} for merge in plan.merges]
+    pending += [{"kind": "move", **move.model_dump()} for move in plan.moves]
+    if not pending:
+        return {"pending": [], "log": ["Your piles look tidy already. The owl is almost impressed."]}
+    return {"pending": pending}
+
+
+def describe_change(change: dict) -> str:
+    if change["kind"] == "merge":
+        return f"Merge pile '{change['merge_away']}' into '{change['into']}'? ({change['reason']})"
+    return f"Move bookmark {change['bookmark_id']} to '{change['to_pile']}'? ({change['reason']})"
+
+
+def review_next(state: TidyState) -> dict:
+    change = state["pending"][0]
+    answer = interrupt(describe_change(change)).strip()
+
+    conn = open_store(state["db_path"])
+    if answer.lower() in ("y", "yes"):
+        if change["kind"] == "merge":
+            count = merge_piles(conn, change["merge_away"], change["into"])
+            line = f"Merged '{change['merge_away']}' into '{change['into']}' ({count} bookmarks)."
+        else:
+            count = move_bookmark(conn, change["bookmark_id"], change["to_pile"])
+            line = f"Moved bookmark {change['bookmark_id']} to '{change['to_pile']}'."
+        if count == 0:
+            line = f"Skipped: nothing matched ({describe_change(change)})"
+    elif change["kind"] == "move" and answer and answer.lower() not in ("n", "no"):
+        move_bookmark(conn, change["bookmark_id"], answer)
+        line = f"Moved bookmark {change['bookmark_id']} to '{answer}' (your choice)."
+    else:
+        line = f"Left alone: {describe_change(change)}"
+    conn.close()
+
+    return {"pending": state["pending"][1:], "log": [line]}
+
+
+def re_embed(state: TidyState) -> dict:
+    conn = open_store(state["db_path"])
+    waiting = bookmarks_needing_embedding(conn, MODEL_NAME)
+    vectors = embed_bookmarks([text for _, text in waiting])
+    for (bookmark_id, _), vector in zip(waiting, vectors):
+        save_embedding(conn, bookmark_id, MODEL_NAME, vector)
+    conn.close()
+    return {"log": [f"Re-embedded {len(vectors)} changed bookmark(s) for search."]}
+
+
+def route_next(state: TidyState) -> str:
+    if state["pending"]:
+        return "review_next"
+    return "re_embed"
+
+
+def build_tidy_graph(checkpointer):
+    builder = StateGraph(TidyState)
+
+    builder.add_node("suggest", suggest)
+    builder.add_node("review_next", review_next)
+    builder.add_node("re_embed", re_embed)
+
+    builder.add_edge(START, "suggest")
+    builder.add_conditional_edges("suggest", route_next, ["review_next", "re_embed"])
+    builder.add_conditional_edges("review_next", route_next, ["review_next", "re_embed"])
+    builder.add_edge("re_embed", END)
+
+    return builder.compile(checkpointer=checkpointer)
